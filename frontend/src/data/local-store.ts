@@ -1,8 +1,10 @@
 import { SEED_ROWS } from './seed'
 import type { EntryRow } from './types'
+import type { HandoffClaim, HandoffList, LedgerEntry } from '@/domain/handoff'
 
 // 本地持久化：数据放在 localStorage 里，刷新、关掉再打开都还在。
 const STORAGE_KEY = 'rescue-logger:entries'
+const RECEIPTS_KEY = 'rescue-logger:receipts'
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
@@ -56,4 +58,51 @@ export function resetRows(key: string): EntryRow[] {
 
 export function storageKey(): string {
   return STORAGE_KEY
+}
+
+/** 演练清单凭据与收队复盘领用记录单独存一份，不混进各模块的条目数据。 */
+export type ReceiptsData = {
+  lists: HandoffList[]
+  claims: HandoffClaim[]
+  ledger: LedgerEntry[]
+}
+
+const EMPTY_RECEIPTS: ReceiptsData = { lists: [], claims: [], ledger: [] }
+
+function readReceipts(): ReceiptsData {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return clone(EMPTY_RECEIPTS)
+  }
+  const raw = window.localStorage.getItem(RECEIPTS_KEY)
+  if (!raw) return clone(EMPTY_RECEIPTS)
+  try {
+    const parsed = JSON.parse(raw) as Partial<ReceiptsData>
+    return {
+      lists: parsed.lists ?? [],
+      claims: parsed.claims ?? [],
+      ledger: parsed.ledger ?? [],
+    }
+  } catch {
+    return clone(EMPTY_RECEIPTS)
+  }
+}
+
+let receiptsCache: ReceiptsData | null = null
+
+export function receipts(): ReceiptsData {
+  if (receiptsCache === null) {
+    receiptsCache = readReceipts()
+  }
+  return receiptsCache
+}
+
+export function saveReceipts(data: ReceiptsData): void {
+  receiptsCache = data
+  if (typeof window !== 'undefined' && window.localStorage) {
+    window.localStorage.setItem(RECEIPTS_KEY, JSON.stringify(data))
+  }
+}
+
+export function resetReceipts(): void {
+  saveReceipts(clone(EMPTY_RECEIPTS))
 }

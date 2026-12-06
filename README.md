@@ -71,4 +71,9 @@ npm run build
   `frontend/src/data/seed.ts`。
 - 状态流转由 `local-service.ts` 统一落盘，模块级字段校验和动作规则在
   `frontend/src/domain/<模块>.ts`，共享页面不写业务判断。
+- 动作声明只在 `frontend/src/domain/actions.ts` 维护一份：工作台按钮、领域模块的
+  动作目标和执行时的状态/待处理/异常检查都取自同一份定义，不再分开各写一遍。
+- 演练清单交给系统文件应用后，`frontend/src/domain/handoff.ts` 负责冻结回执、比对
+  撤回事实，以及收队复盘的领用、采用/重验、重传和补记规则；这些凭据单独存在
+  `rescue-logger:receipts`，不混进各模块条目，也不改变原有 CSV 字段。
 - 想回到初始数据：清掉浏览器里 `rescue-logger:entries` 这一项，或调用 `resetModule(模块)`。

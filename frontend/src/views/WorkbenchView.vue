@@ -12,8 +12,70 @@
         <button class="btn" data-testid="export" type="button" @click="exportRows">
           导出{{ meta.name }}清单
         </button>
+        <button
+          v-if="isDrill"
+          class="btn"
+          data-testid="handoff"
+          type="button"
+          @click="handoffList"
+        >
+          交给系统文件应用
+        </button>
       </div>
     </header>
+
+    <section v-if="isDrill && handoffReceipts.lists.length" class="receipt-panel" data-testid="drill-receipts">
+      <h3>已交出的演练清单</h3>
+      <div
+        v-for="list in handoffReceipts.lists"
+        :key="list.id"
+        class="receipt-item"
+        :data-testid="`handoff-list-${list.id}`"
+      >
+        <span class="receipt-title">清单 #{{ list.id }} · {{ list.filename }}</span>
+        <span class="receipt-meta">交出时间 {{ list.handedOffAt }} · {{ list.rowCount }} 条 · 摘要 {{ list.digest }}</span>
+        <span class="receipt-meta">已交出，本机无法撤回。</span>
+      </div>
+    </section>
+
+    <section v-if="isDebrief" class="receipt-panel" data-testid="debrief-evidence">
+      <h3>复盘凭据</h3>
+      <div v-if="!handoffReceipts.lists.length" class="receipt-meta" data-testid="no-handoff-lists">
+        还没有实际交给系统文件应用的演练清单；本机导出但没有交出记录的清单不能当作已领用回执。
+      </div>
+      <div v-for="list in handoffReceipts.lists" :key="list.id" class="receipt-item" :data-testid="`debrief-list-${list.id}`">
+        <span class="receipt-title">演练清单 #{{ list.id }} · {{ list.filename }}</span>
+        <span class="receipt-meta">交出时间 {{ list.handedOffAt }} · {{ list.rowCount }} 条 · 摘要 {{ list.digest }}</span>
+        <label class="receipt-claim">
+          <span>领用记录：</span>
+          <select v-model.number="claimTargets[list.id]" :data-testid="`claim-select-${list.id}`">
+            <option :value="0">未指定</option>
+            <option v-for="row in rows" :key="row.id" :value="Number(row.id)">
+              总结 #{{ row.id }} {{ row['总结编号'] }}（{{ row.status }}）
+            </option>
+          </select>
+          <button class="btn" type="button" :data-testid="`claim-${list.id}`" @click="claimList(list.id)">
+            领用
+          </button>
+        </label>
+      </div>
+      <div v-if="handoffReceipts.claims.length" class="receipt-claims">
+        <h4>领取与采用</h4>
+        <div v-for="claim in handoffReceipts.claims" :key="claim.id" class="receipt-item" :data-testid="`claim-record-${claim.id}`">
+          <span class="receipt-title">总结 #{{ claim.debriefId }} · 清单 #{{ claim.listId }}</span>
+          <span class="receipt-meta">
+            领用 {{ claim.claimedAt }} · 状态 {{ claim.status }}
+            <template v-if="claim.decision"> · {{ claim.decision === 'use-prior' ? '采用先前清单' : '须重新核查' }}</template>
+          </span>
+        </div>
+      </div>
+      <div v-if="handoffReceipts.ledger.length" class="receipt-ledger">
+        <h4>办理流水</h4>
+        <div v-for="entry in handoffReceipts.ledger" :key="entry.id" class="receipt-meta" :data-testid="`ledger-${entry.id}`">
+          {{ entry.at }} · {{ entry.kind }} · {{ entry.detail }}
+        </div>
+      </div>
+    </section>
 
     <div class="stat-row">
       <article v-for="item in stats" :key="item.label" class="stat-card">
@@ -52,13 +114,23 @@
           <td class="row-actions">
             <button
               v-for="action in meta.actions"
-              :key="action"
+              :key="action.name"
               class="link"
               type="button"
-              :data-testid="`action-${row.id}-${action}`"
-              @click="runAction(action, row)"
+              :data-testid="`action-${row.id}-${action.name}`"
+              @click="runAction(action.name, row)"
             >
-              {{ action }}
+              {{ action.name }}
+            </button>
+            <button
+              v-for="action in extraRowActions(row)"
+              :key="action.key"
+              class="link"
+              type="button"
+              :data-testid="`action-${row.id}-${action.name}`"
+              @click="runExtraAction(action.key, row)"
+            >
+              {{ action.name }}
             </button>
           </td>
         </tr>
@@ -85,6 +157,20 @@
         </div>
       </form>
     </div>
+    <div v-if="showReason" class="modal-backdrop" data-testid="reason-modal">
+      <form class="modal" @submit.prevent="submitReason">
+        <h3>补记收队总结</h3>
+        <p class="page-desc">{{ reasonHint }}</p>
+        <label class="create-field">
+          <span>补记理由</span>
+          <input v-model="reasonValue" data-testid="reason-input" required />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showReason = false">取消</button>
+          <button class="btn primary" data-testid="submit-reason" type="submit">办理补记</button>
+        </div>
+      </form>
+    </div>
 
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
@@ -97,16 +183,30 @@
 import { computed, onMounted, ref } from 'vue'
 
 import {
+  addendumDebrief,
+  claimDrillList,
   createEntry,
+  decideDebriefClaim,
+  deliverCsvToFileApp,
   downloadEntries,
+  exportDebriefEvidence,
+  exportEntries,
+  handoffDrillList,
   listEntries,
+  loadHandoffReceipts,
   moduleMeta,
+  resendDebriefList,
   runAction as applyAction,
 } from '@/api/local-service'
+import { DEBRIEF_EXTRA_ACTIONS } from '@/domain/debrief-actions'
+import type { DebriefActionKey, DebriefActionDefinition } from '@/domain/debrief-actions'
+import type { LedgerEntry, HandoffClaim, HandoffList } from '@/domain/handoff'
 import type { EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
+const isDrill = props.moduleKey === 'drill'
+const isDebrief = props.moduleKey === 'debrief'
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
@@ -115,6 +215,16 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const showReason = ref(false)
+const reasonValue = ref('')
+const reasonHint = ref('')
+const reasonTarget = ref<EntryRow | null>(null)
+const handoffReceipts = ref<{ lists: HandoffList[]; claims: HandoffClaim[]; ledger: LedgerEntry[] }>({
+  lists: [],
+  claims: [],
+  ledger: [],
+})
+const claimTargets = ref<Record<number, number>>({})
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -174,6 +284,101 @@ async function runAction(action: string, row: EntryRow) {
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
   }
+  await refreshReceipts()
+}
+
+/** 收队工作台在标准动作之外，按业务分组补充的清单凭据入口。 */
+function extraRowActions(row: EntryRow): DebriefActionDefinition[] {
+  if (!isDebrief) return []
+  const confirmed = String(row.status) === '已确认'
+  const hasClaim =
+    Boolean(row.proofListId) ||
+    handoffReceipts.value.claims.some((claim) => claim.debriefId === Number(row.id))
+  return DEBRIEF_EXTRA_ACTIONS.filter((action) => {
+    if (action.group === 'claim') return false
+    if (action.group === 'decision') return hasClaim && !confirmed
+    if (action.key === 'resend') return hasClaim && confirmed
+    if (action.key === 'addendum') return confirmed
+    if (action.key === 'evidence') return hasClaim || confirmed
+    return true
+  })
+}
+
+async function runExtraAction(key: DebriefActionKey, row: EntryRow) {
+  errorMessage.value = ''
+  try {
+    if (key === 'use-prior' || key === 'reverify') {
+      const result = await decideDebriefClaim(Number(row.id), key === 'use-prior' ? 'use-prior' : 'reverify')
+      if (!result.ok) throw new Error(result.message)
+    } else if (key === 'resend') {
+      const result = await resendDebriefList(Number(row.id))
+      if (!result.ok) throw new Error(result.message)
+    } else if (key === 'addendum') {
+      openReason(row)
+      return
+    } else if (key === 'evidence') {
+      const evidence = exportDebriefEvidence(Number(row.id))
+      if (!evidence) throw new Error('没有找到该总结的凭据')
+      deliverCsvToFileApp(evidence.filename, evidence.content)
+      for (const item of evidence.addenda) deliverCsvToFileApp(item.filename, item.content)
+    }
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+function openReason(row: EntryRow) {
+  reasonTarget.value = row
+  reasonValue.value = ''
+  reasonHint.value = `原总结 #${row.id}（${row['总结编号']}）保持原结论，补记将单独新增一条。`
+  showReason.value = true
+}
+
+async function submitReason() {
+  if (!reasonTarget.value) return
+  errorMessage.value = ''
+  try {
+    const result = await addendumDebrief(Number(reasonTarget.value.id), reasonValue.value)
+    if (!result.ok) throw new Error(result.message)
+    showReason.value = false
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '补记失败'
+  }
+}
+
+/** 演练：导出并实际交给系统文件应用后，才生成已交出的清单回执。 */
+async function handoffList() {
+  errorMessage.value = ''
+  try {
+    const preview = exportEntries('drill', filters.value)
+    deliverCsvToFileApp(preview.filename, preview.content)
+    const result = handoffDrillList(filters.value)
+    if (!result.ok) throw new Error(result.message)
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '清单交出失败'
+  }
+  await refreshReceipts()
+}
+
+async function claimList(listId: number) {
+  const debriefId = Number(claimTargets.value[listId] ?? 0)
+  errorMessage.value = ''
+  try {
+    if (!debriefId) throw new Error('请先选择要领取该清单的收队总结')
+    const result = await claimDrillList(debriefId, listId)
+    if (!result.ok) throw new Error(result.message)
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '领用失败'
+  }
+  await refreshReceipts()
+}
+
+function refreshReceipts() {
+  handoffReceipts.value = loadHandoffReceipts()
 }
 
 let requestNumber = 0
@@ -190,5 +395,8 @@ async function reload() {
   }
 }
 
-onMounted(reload)
+onMounted(() => {
+  refreshReceipts()
+  void reload()
+})
 </script>

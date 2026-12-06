@@ -1,4 +1,5 @@
 import type { EntryRow } from '@/data/types'
+import { actionTargetsOf, MODULE_STATUS_ORDER, standardActions } from '@/domain/actions'
 
 export const MODULE = 'team'
 export const ENTITY = '班组'
@@ -6,8 +7,9 @@ export const NAME = '出动班组'
 export const OPERATION_TERM = "班组确认"
 export const FIELDS = ["班组编号", "值班日期", "出勤人员", "车辆编号", "负责人", "附注"]
 export const REQUIRED_FIELDS = ["班组编号", "值班日期", "出勤人员"]
-export const STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]
-export const ACTION_RULES: Record<string, string> = {"班组确认": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}
+export const STATUS_ORDER: string[] = MODULE_STATUS_ORDER
+export const OPERATION_ACTIONS = standardActions(OPERATION_TERM)
+export const ACTION_RULES: Record<string, string> = actionTargetsOf(OPERATION_ACTIONS)
 
 export function validate(values: Record<string, string>): string[] {
   return REQUIRED_FIELDS.filter((field) => !values[field]?.trim())
